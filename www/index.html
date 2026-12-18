@@ -317,6 +317,7 @@ nav{height:48px;background:linear-gradient(180deg,#0b192c,#060e1a);border-top:1p
         <div class="sec-hdr"><span>1. CONNECTION</span><span id="sConnBadge" style="color:#ff6b6b">DISCONNECTED</span></div>
         <div class="s-grid">
           <div class="s-row"><span>WiFi Status</span><b id="sWifiSt" style="color:#ff6b6b">Disconnected</b></div>
+          <div class="s-row"><span>WiFi link</span><b id="sWifiDiag" style="font-weight:400;font-size:11px;color:#9fb4c8">-</b></div>
           <div class="s-row"><span>WiFi Network (SSID)</span><b>RC-TX-DASH</b></div>
           <div class="s-row"><span>WiFi IP Address</span><input class="s-inp" id="espIp" value="192.168.4.1"></div>
           <div class="s-row"><span>USB Status</span><b id="sUsbSt" style="color:#ff6b6b">Disconnected</b></div>
@@ -664,18 +665,36 @@ async function connectMode(mode){
 
 async function connectWiFi(){
   speak('Connecting to WiFi', true);
+  wifiFails = 0; wifiNext = 0;
   setTimeout(updateWiFi, 100);
+}
+// WiFi polling: one request at a time (the ESP32 serves one client at a time), 2.5 s timeout,
+// back-off after failures, "Disconnected" only after 5 failures in a row, and it keeps retrying forever.
+let wifiBusy = false, wifiFails = 0, wifiOk = 0, wifiFailTot = 0, wifiLastErr = '', wifiMs = 0, wifiNext = 0;
+function wifiDiagShow(){
+  const e = document.getElementById('sWifiDiag'); if(!e) return;
+  e.textContent = 'ok ' + wifiOk + ' | fail ' + wifiFailTot + ' | ' + wifiMs + ' ms' + (wifiLastErr ? ' | last: ' + wifiLastErr : '');
 }
 async function updateWiFi(){
   if(!polling || currentMode !== 'wifi') return;
-  let ip = document.getElementById('espIp').value.trim() || '192.168.4.1';
+  if(wifiBusy || Date.now() < wifiNext) return;
+  wifiBusy = true;
+  const ip = document.getElementById('espIp').value.trim() || '192.168.4.1';
+  const ac = new AbortController(), to = setTimeout(()=>ac.abort(), 2500), t0 = performance.now();
+  let d = null;
   try{
-    let r = await fetch(`http://${ip}/data`, {cache: 'no-store'});
-    if(r.ok){
-      let d = await r.json();
-      handleData(d);
-    }
-  }catch(e){ handleDisconnect(); }
+    const r = await fetch(`http://${ip}/data`, {cache: 'no-store', signal: ac.signal});
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    d = await r.json();
+    wifiOk++; wifiFails = 0; wifiMs = Math.round(performance.now() - t0); wifiNext = Date.now() + 100;
+  }catch(e){
+    wifiFails++; wifiFailTot++;
+    wifiLastErr = (e && e.name === 'AbortError') ? 'timeout' : String((e && e.message) || e);
+    wifiNext = Date.now() + Math.min(2000, 300 * wifiFails);
+    if(wifiFails === 5){ try{ handleDisconnect(); }catch(e2){} }
+  }finally{ clearTimeout(to); wifiBusy = false; }
+  if(d){ try{ handleData(d); }catch(e){ wifiLastErr = 'handleData: ' + ((e && e.message) || e); } }
+  wifiDiagShow();
 }
 
 // USB Serial
@@ -1861,6 +1880,8 @@ async function omLoad(){
   }catch(e){ OM.err = 'offline map error: ' + (e && e.message || e); OM.layer = null; }
 }
 function omProbe(){
+  // In WiFi mode the phone/PC is on the ESP32 access point (no internet): do not send internet requests through it.
+  if(currentMode === 'wifi') return Promise.resolve(false);
   return new Promise(res=>{
     const im = new Image(); let done = false;
     const f = v=>{ if(!done){ done = true; clearTimeout(t); res(v); } };
