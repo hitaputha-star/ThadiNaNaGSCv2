@@ -1080,10 +1080,10 @@ async function fwTick(){
 }
 // ================= QUICKSHOT (automatic camera moves via RC override) =================
 const QS_SHOTS = {
-  dronie:   {n:'DRONIE',    d:'Back & up', f:[['H','Height','m',15,3,100],['D','Distance','m',25,3,150],['v','Speed','m/s',3,0.5,10]]},
-  rocket:   {n:'ROCKET',    d:'Straight up',    f:[['H','Height','m',30,3,100],['vz','Climb','m/s',1.5,0.3,4]]},
-  circle:   {n:'CIRCLE',    d:'Round target',     f:[['Hs','Height','m',15,3,100],['R','Radius','m',20,5,150],['v','Speed','m/s',3,0.5,10],['laps','Laps','',1,0.25,10]], dir:1},
-  helix:    {n:'HELIX',     d:'Spiral up',  f:[['H0','Start H','m',10,3,100],['H1','End H','m',40,3,100],['R0','Start R','m',15,5,150],['R1','End R','m',30,5,150],['v','Speed','m/s',3,0.5,10],['laps','Laps','',2,0.25,10]], dir:1},
+  dronie:   {n:'DRONIE',    d:'Back & up', f:[['H','Height','m',15,1,100],['D','Distance','m',25,3,150],['v','Speed','m/s',3,0.5,10]]},
+  rocket:   {n:'ROCKET',    d:'Straight up',    f:[['H','Height','m',30,1,100],['vz','Climb','m/s',1.5,0.3,4]]},
+  circle:   {n:'CIRCLE',    d:'Round target',     f:[['Hs','Height','m',15,1,100],['R','Radius','m',20,5,150],['v','Speed','m/s',3,0.5,10],['laps','Laps','',1,0.25,10]], dir:1},
+  helix:    {n:'HELIX',     d:'Spiral up',  f:[['H0','Start H','m',10,1,100],['H1','End H','m',40,1,100],['R0','Start R','m',15,5,150],['R1','End R','m',30,5,150],['v','Speed','m/s',3,0.5,10],['laps','Laps','',2,0.25,10]], dir:1},
   boomerang:{n:'BOOMERANG', s:'BOOMER', d:'Oval path',     f:[['H','Height','m',15,2,80],['L','Reach','m',40,10,200],['v','Speed','m/s',4,0.5,10]], dir:1}
 };
 const QS_IC = {
@@ -1095,7 +1095,7 @@ boomerang:`<g fill="none" stroke="currentColor" stroke-width="2.4" stroke-lineca
 };
 
 const QS_ORDER = ['dronie','rocket','circle','helix','boomerang'];
-const QS_MIN_ALT = 3, QS_MAX_ALT = 120;
+const QS_MIN_ALT = 1, QS_MAX_ALT = 120;
 let qs = {on:false, phase:'', shot:'', sel:'', last:0, busy:false, prog:0};
 let qsP = {}, qsTimer = null, qsFilt = [0,0,0,0], qsPrev = [0,0,0,0], qsToastT = null;
 try{ qsP = JSON.parse(localStorage.getItem('gcs_qs')||'{}') || {}; }catch(e){ qsP = {}; }
