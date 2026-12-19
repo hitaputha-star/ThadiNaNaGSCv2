@@ -62,8 +62,9 @@ public class VocPlugin extends Plugin
     private volatile String status = "idle";
     private volatile String connection = "DISCONNECTED";
     private volatile int srcW, srcH, outW, outH;
-    private volatile int sq = 1;                       // 0=480p 1=540p 2=720p 3=1080p
-    private static final int[] SQ_H = {480, 540, 720, 1080};
+    private volatile int sq = 4;                       // 0=480p 1=540p 2=720p 3=1080p 4=ORIGINAL (no scaling)
+    private static final int[] SQ_H = {480, 540, 720, 1080, 100000};
+    private volatile int fps = 0;                      // 0 = max (about 25 fps); otherwise the wanted frame rate for the dashboard stream
     private int[] xMap, yMap;
     private volatile boolean running;
     private volatile long packets, bytes;
@@ -244,7 +245,9 @@ public class VocPlugin extends Plugin
         try {
             if (workerBusy.get()) return;                       // worker still busy: skip this frame for JPEG only
             long now = SystemClock.elapsedRealtime();
-            if (now - lastEncodeAt < MIN_FRAME_GAP_MS) return;
+            int fpsNow = fps;
+            long gap = fpsNow > 0 ? Math.max(MIN_FRAME_GAP_MS, 1000L / fpsNow) : MIN_FRAME_GAP_MS;
+            if (now - lastEncodeAt < gap) return;
             Image.Plane[] p = img.getPlanes();
             if (p.length < 3) return;
             ByteBuffer yb = p[0].getBuffer(), ub = p[1].getBuffer(), vb = p[2].getBuffer();
@@ -285,7 +288,7 @@ public class VocPlugin extends Plugin
         int ys = cys, yp = cyp, us = cus, up = cup, vs = cvs, vp = cvp;
         int yLim = cyLen, uLim = cuLen, vLim = cvLen;
         byte[] yb = cy, ub = cu, vb = cv;
-        int th = SQ_H[Math.max(0, Math.min(3, sq))];
+        int th = SQ_H[Math.max(0, Math.min(4, sq))];
         if (th > h) th = h;
         int oh = th & ~1, ow = ((int) Math.round(oh * (w / (double) h))) & ~1;
         outW = ow; outH = oh;
@@ -321,7 +324,7 @@ public class VocPlugin extends Plugin
         }
         jpegBuf.reset();
         new YuvImage(nv21, ImageFormat.NV21, ow, oh, null)
-                .compressToJpeg(new Rect(0, 0, ow, oh), oh >= 1000 ? 85 : JPEG_QUALITY, jpegBuf);
+                .compressToJpeg(new Rect(0, 0, ow, oh), sq >= 4 ? 92 : (oh >= 1000 ? 88 : 80), jpegBuf);
         byte[] jpg = jpegBuf.toByteArray();
         srcW = w; srcH = h;
         synchronized (frameLock) {
@@ -412,7 +415,7 @@ public class VocPlugin extends Plugin
                     } else if (path.startsWith("/track/stop")) {
                         engine.stopTrack();
                     } else {
-                        String det = qs(path, "det"), dr = qs(path, "dr"), sqs = qs(path, "sq"), dms = qs(path, "dm"), tms = qs(path, "tm"), poses = qs(path, "pose");
+                        String det = qs(path, "det"), dr = qs(path, "dr"), sqs = qs(path, "sq"), dms = qs(path, "dm"), tms = qs(path, "tm"), poses = qs(path, "pose"), fpss = qs(path, "fps");
                         if (dms != null) {
                             int dm = Integer.parseInt(dms) == 1 ? 1 : 0;
                             getContext().getSharedPreferences("voc", 0).edit().putInt("dm", dm).apply();
@@ -428,7 +431,8 @@ public class VocPlugin extends Plugin
                             getContext().getSharedPreferences("voc", 0).edit().putInt("tm", tm).apply();
                             engine.setTracker(tm);
                         }
-                        if (sqs != null) sq = Math.max(0, Math.min(3, Integer.parseInt(sqs)));
+                        if (sqs != null) sq = Math.max(0, Math.min(4, Integer.parseInt(sqs)));
+                        if (fpss != null) fps = Math.max(0, Math.min(60, Integer.parseInt(fpss)));
                         engine.setDet(det == null ? null : det.equals("1"), dr == null ? null : Integer.valueOf(dr));
                     }
                 } catch (Exception e) {
@@ -468,7 +472,7 @@ public class VocPlugin extends Plugin
         if (engine.poseOn && !engine.poseError.isEmpty()) err += " | " + engine.poseError.replace("\"", "'");
         if (engine.trackerPref == 0 && !engine.nanoError.isEmpty()) err += " | " + engine.nanoError.replace("\"", "'");
         String j = "{\"ok\":true,\"voc\":true,\"rec\":false,\"torch\":false,\"zoom\":1,\"zoomMax\":1,"
-                + "\"rq\":0,\"sq\":" + sq + ",\"sqActive\":" + sq + ",\"auto\":false,\"recSec\":0,\"segments\":0,"
+                + "\"rq\":0,\"sq\":" + sq + ",\"fps\":" + fps + ",\"sqActive\":" + sq + ",\"auto\":false,\"recSec\":0,\"segments\":0,"
                 + "\"freeMB\":0,\"photos\":0,\"rqName\":\"N3\"," + engine.json() + ","
                 + "\"err\":\"" + err + "\",\"conn\":\"" + connection + "\","
                 + "\"w\":" + srcW + ",\"h\":" + srcH + ",\"ow\":" + outW + ",\"oh\":" + outH + ",\"frameAgeMs\":" + age + "}";
