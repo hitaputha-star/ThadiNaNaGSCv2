@@ -58,4 +58,10 @@ final class PoseEstimator {
             return null;
         }
     }
+
+    void close() {
+        ready = false;
+        try { if (landmarker != null) landmarker.close(); } catch (Throwable ignored) { }
+        landmarker = null;
+    }
 }

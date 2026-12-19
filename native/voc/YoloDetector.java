@@ -101,7 +101,7 @@ final class YoloDetector {
             interp.run(in, outBuf);
             outBuf.rewind();
             outBuf.asFloatBuffer().get(outArr);
-            return YoloPost.decode(outArr, d1, d2, S, scale, ox, oy, w, h, 0.35f);
+            return YoloPost.decode(outArr, d1, d2, S, scale, ox, oy, w, h, 0.15f);
         } catch (Throwable t) {
             error = "yolo detect: " + t.getMessage();
             return new ArrayList<>();

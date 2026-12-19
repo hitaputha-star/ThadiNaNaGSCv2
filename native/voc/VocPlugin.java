@@ -417,7 +417,7 @@ public class VocPlugin extends Plugin
                     } else {
                         String det = qs(path, "det"), dr = qs(path, "dr"), sqs = qs(path, "sq"), dms = qs(path, "dm"), tms = qs(path, "tm"), poses = qs(path, "pose"), fpss = qs(path, "fps");
                         if (dms != null) {
-                            int dm = Integer.parseInt(dms) == 1 ? 1 : 0;
+                            int dm = Math.max(0, Math.min(2, Integer.parseInt(dms)));
                             getContext().getSharedPreferences("voc", 0).edit().putInt("dm", dm).apply();
                             engine.setModel(dm);
                         }

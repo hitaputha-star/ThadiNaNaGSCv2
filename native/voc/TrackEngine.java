@@ -23,6 +23,11 @@ final class TrackEngine {
         void close();
     }
     private volatile Backend backend;
+    private volatile boolean closed = false;
+    // ---- ByteTrack: persistent ids for every detected object; lockId = the id NanoTrack is following
+    final ByteTrack bt = new ByteTrack();
+    private volatile List<ByteTrack.Trk> btOut = new ArrayList<>();
+    private volatile int lockId = -1;
     volatile String model = "none";
     private ExecutorService detExec;
     private final AtomicBoolean detBusy = new AtomicBoolean(false);
@@ -40,7 +45,7 @@ final class TrackEngine {
     volatile String error = "";
 
     private Context appCtx;
-    volatile int modelPref = 0;                     // 0 = YOLO11n, 1 = EfficientDet (chosen by the user, never switched automatically)
+    volatile int modelPref = 0;                     // 0 = YOLO11n (TFLite), 1 = EfficientDet, 2 = YOLO11n NCNN/Vulkan (chosen by the user, never switched automatically)
     private long lostSince = 0;
 
     // ---- NanoTrack (optional; falls back to the built-in tracker) ----
@@ -66,8 +71,9 @@ final class TrackEngine {
         if (poseBusy.get() || now - lastPoseMs < 200) return;
         if (!poseTried && appCtx != null) {
             poseTried = true;
-            poseExec = Executors.newSingleThreadExecutor();
-            poseExec.execute(() -> { pose = new PoseEstimator(appCtx); if (!pose.ready) poseError = pose.error; });
+            final ExecutorService pinit = Executors.newSingleThreadExecutor();
+            poseExec = pinit;
+            pinit.execute(() -> { PoseEstimator pn = new PoseEstimator(appCtx); if (closed) { pn.close(); return; } pose = pn; if (!pn.ready) poseError = pn.error; });
             return;
         }
         PoseEstimator pe = pose;
@@ -94,8 +100,10 @@ final class TrackEngine {
             }
         }
         final Bitmap bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+        final ExecutorService pex = poseExec;
+        if (closed || pex == null) return;
         poseBusy.set(true);
-        poseExec.execute(() -> {
+        try { pex.execute(() -> {
             try {
                 FacingEstimator.Result r = pe.estimate(bmp);
                 if (!pe.error.isEmpty()) poseError = pe.error;
@@ -110,7 +118,7 @@ final class TrackEngine {
             } finally {
                 poseBusy.set(false);
             }
-        });
+        }); } catch (java.util.concurrent.RejectedExecutionException e) { poseBusy.set(false); }
     }
 
     private NanoTracker nano;
@@ -138,6 +146,7 @@ final class TrackEngine {
 
     void start(Context ctx, int pref) {
         if (detExec != null) return;
+        closed = false;
         appCtx = ctx.getApplicationContext();
         modelPref = pref;
         detExec = Executors.newSingleThreadExecutor();
@@ -160,6 +169,21 @@ final class TrackEngine {
     private void loadBackend() {
         error = "";
         Context app = appCtx;
+        if (modelPref == 2) {                                    // YOLO11n 416 on NCNN (Vulkan GPU if possible)
+            final NcnnYolo n = new NcnnYolo(app);
+            if (n.ready && !closed) {
+                backend = new Backend() {
+                    public boolean ready() { return n.ready; }
+                    public java.util.List<Detector.Det> detect(Bitmap b) { return n.detect(b); }
+                    public void close() { n.close(); }
+                };
+                model = "yolo11n-ncnn-" + n.info;
+                return;
+            }
+            error = n.error;
+            model = "none";                          // chosen but not usable: do NOT silently switch
+            return;
+        }
         if (modelPref == 0) {
             if (YoloDetector.present(app)) {
                 final YoloDetector y = new YoloDetector(app);
@@ -189,13 +213,33 @@ final class TrackEngine {
         model = "efficientdet";
     }
 
+    /**
+     * Stops everything. The native models (YOLO/TFLite, NCNN, MediaPipe pose) must never be closed while a worker
+     * thread is still inside them (that was the STOP -> START crash), so the threads are waited for first.
+     * If a thread does not finish in time the models are left open (a small leak) instead of crashing the app.
+     */
     void close() {
+        closed = true;
         tracker.stop();
-        if (detExec != null) detExec.shutdownNow();
-        if (poseExec != null) poseExec.shutdownNow();
-        detExec = null;
-        try { if (backend != null) backend.close(); } catch (Throwable ignored) { }
+        ExecutorService de = detExec, pe = poseExec;
+        detExec = null; poseExec = null;
+        if (de != null) de.shutdownNow();
+        if (pe != null) pe.shutdownNow();
+        boolean detDone = true, poseDone = true;
+        try { if (de != null) detDone = de.awaitTermination(4, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { detDone = false; Thread.currentThread().interrupt(); }
+        try { if (pe != null) poseDone = pe.awaitTermination(4, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { poseDone = false; Thread.currentThread().interrupt(); }
+        Backend b = backend;
         backend = null;
+        if (detDone) { try { if (b != null) b.close(); } catch (Throwable ignored) { } }
+        PoseEstimator p = pose;
+        pose = null; poseTried = false;
+        if (poseDone) { try { if (p != null) p.close(); } catch (Throwable ignored) { } }
+        detBusy.set(false); poseBusy.set(false);
+        pendingInit = null; pendingTap = null; trackLabel = null; lockId = -1;
+        synchronized (bt) { bt.reset(); }
+        btOut = new ArrayList<>();
+        dets = new ArrayList<>();
+        model = "none";
     }
 
     // ------------------------------------------------------------ commands (from the HTTP server)
@@ -211,13 +255,13 @@ final class TrackEngine {
     void setTracker(int pref) { trackerPref = pref == 1 ? 1 : 0; if (trackerPref == 1) { nanoActive = false; trackerName = "zncc"; } }
 
     void stopTrack() {
-        nanoActive = false;
+        nanoActive = false; lockId = -1;
         pendingInit = null; pendingTap = null; trackLabel = null; tracker.stop();
     }
 
     void setDet(Boolean on, Integer rate) {
         if (on != null) detOn = on;
-        if (rate != null) detRate = Math.max(1, Math.min(15, rate));
+        if (rate != null) detRate = Math.max(1, Math.min(30, rate));
     }
 
     // ------------------------------------------------------------ per frame
@@ -250,6 +294,7 @@ final class TrackEngine {
         if (p != null) {
             pendingInit = null;
             tracker.init(gray, gw, gh, p[0], p[1], p[2], p[3]);
+            lockId = bt.bestId(p[0], p[1], p[2], p[3], 0.40f);
             initNano(nv, ow, oh, p[0], p[1], p[2], p[3]);
             if (trackLabel == null || manualBox) {
                 manualBox = false; trackLabel = null; float bi = 0.5f;
@@ -278,7 +323,8 @@ final class TrackEngine {
 
     private void maybeDetect(byte[] nv, int ow, int oh, long now) {
         Backend d = backend;
-        if (!detOn || d == null || !d.ready() || detBusy.get() || detExec == null) return;
+        ExecutorService ex = detExec;
+        if (closed || !detOn || d == null || !d.ready() || detBusy.get() || ex == null) return;
         if (now - lastDetMs < 1000L / Math.max(1, detRate)) return;
         lastDetMs = now;
         int w = Math.min(ow, 640), h = Math.max(2, Math.round(oh * (w / (float) ow)));
@@ -296,15 +342,21 @@ final class TrackEngine {
         }
         final Bitmap in = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
         detBusy.set(true);
-        detExec.execute(() -> {
+        try { ex.execute(() -> {
             try {
-                dets = d.detect(in);
-                detTimeMs = System.currentTimeMillis();
+                List<Detector.Det> all = d.detect(in);
+                List<Detector.Det> shown = new ArrayList<>();
+                for (Detector.Det x : all) if (x.score >= 0.35f) shown.add(x);
+                long tnow = System.currentTimeMillis();
+                bt.update(all, tnow);
+                btOut = bt.active(tnow);
+                dets = shown;
+                detTimeMs = tnow;
                 detSeq++;
             } finally {
                 detBusy.set(false);
             }
-        });
+        }); } catch (java.util.concurrent.RejectedExecutionException e) { detBusy.set(false); }
     }
 
     private static int clamp(int v) { return v < 0 ? 0 : Math.min(255, v); }
@@ -340,7 +392,27 @@ final class TrackEngine {
         long now = System.currentTimeMillis();
         if (now - detTimeMs > 1500) return;
         String lab = trackLabel;
-        if (lab == null || tracker.state == Tracker.OFF) return;
+        if (tracker.state == Tracker.OFF) return;
+        // 1) follow the persistent ByteTrack id (survives other people walking past, short occlusions)
+        if (lockId >= 0) {
+            ByteTrack.Trk lt = bt.byId(lockId);
+            if (lt != null && lt.state == ByteTrack.TRACKED && now - detTimeMs < 1500) {
+                boolean ok;
+                if (tracker.state == Tracker.TRACKING) {
+                    float ov = iou(tracker.nx, tracker.ny, tracker.nw, tracker.nh, lt.x, lt.y, lt.w, lt.h);
+                    if (ov > 0.65f) return;                      // NanoTrack is already on it: leave it alone (smooth)
+                    ok = ov > 0.15f;                             // drifted a little: re-anchor on the same id
+                } else ok = true;                                // lost: jump back to the same id
+                if (ok) {
+                    lostSince = 0;
+                    tracker.init(g, gw, gh, lt.x, lt.y, lt.w, lt.h);
+                    if (curNv != null) initNano(curNv, curOw, curOh, lt.x, lt.y, lt.w, lt.h);
+                    return;
+                }
+            }
+            if (lt != null && tracker.state == Tracker.TRACKING) return;     // id still alive but hidden: keep following with NanoTrack
+        }
+        if (lab == null) return;
         List<Detector.Det> L = dets;
         float tx = tracker.nx + tracker.nw / 2f, ty = tracker.ny + tracker.nh / 2f;
         Detector.Det pick = null;
@@ -397,24 +469,49 @@ final class TrackEngine {
           .append(",\"face\":\"").append(faceLabel).append("\"")
           .append(",\"fa\":").append(faceAng)
           .append(",\"n\":").append(dets.size())
+          .append(",\"lock\":").append(lockId)
+          .append(",\"ids\":").append(btOut.size())
           .append(",\"label\":\"").append(trackLabel == null ? "" : trackLabel).append("\"}");
         return sb.toString();
     }
 
     // ------------------------------------------------------------ painting boxes into NV21
     private void drawOverlay(byte[] nv, int ow, int oh) {
-        if (detOn && System.currentTimeMillis() - detTimeMs < 1000) {
-            for (Detector.Det d : dets) {
+        long now = System.currentTimeMillis();
+        if (detOn && now - detTimeMs < 1500) {
+            for (ByteTrack.Trk d : btOut) {
                 if (tracker.state != Tracker.OFF && iou(tracker.nx, tracker.ny, tracker.nw, tracker.nh, d.x, d.y, d.w, d.h) > 0.5f) continue;
                 int[] c = "person".equals(d.label) ? new int[]{157, 183, 45}
                         : isVehicle(d.label) ? new int[]{210, 51, 160} : new int[]{177, 66, 184};
                 rect(nv, ow, oh, d.x, d.y, d.w, d.h, c, 2);
+                digits(nv, ow, oh, d.x, d.y, d.id, c);
             }
         }
         int st = tracker.state;
         if (st != Tracker.OFF) {
-            rect(nv, ow, oh, tracker.nx, tracker.ny, tracker.nw, tracker.nh,
-                    st == Tracker.TRACKING ? new int[]{182, 94, 42} : new int[]{118, 95, 226}, 3);
+            int[] tc = st == Tracker.TRACKING ? new int[]{182, 94, 42} : new int[]{118, 95, 226};
+            rect(nv, ow, oh, tracker.nx, tracker.ny, tracker.nw, tracker.nh, tc, 3);
+            if (lockId >= 0) digits(nv, ow, oh, tracker.nx, tracker.ny, lockId, tc);
+        }
+    }
+
+    // tiny 3x5 digit font for the ids (no text rendering is available on the raw NV21 frame)
+    private static final String[] FONT = {"111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
+            "111100111001111", "111100111101111", "111001001001001", "111101111101111", "111101111001111"};
+    private static void digits(byte[] nv, int ow, int oh, float nx, float ny, int n, int[] yuv) {
+        String t = Integer.toString(Math.max(0, n));
+        int sc = Math.max(2, oh / 160);                      // pixel size of one font dot
+        int cw = 4 * sc, chh = 5 * sc;
+        int x0 = Math.max(0, Math.round(nx * ow)), y0 = Math.round(ny * oh) - chh - 4;
+        if (y0 < 2) y0 = Math.round(ny * oh) + 4;
+        for (int k = 0; k < t.length(); k++) {
+            String g = FONT[t.charAt(k) - '0'];
+            for (int gy = 0; gy < 5; gy++)
+                for (int gx = 0; gx < 3; gx++)
+                    if (g.charAt(gy * 3 + gx) == '1')
+                        for (int dy = 0; dy < sc; dy++)
+                            for (int dx = 0; dx < sc; dx++)
+                                px(nv, ow, oh, x0 + k * cw + gx * sc + dx, y0 + gy * sc + dy, yuv);
         }
     }
 

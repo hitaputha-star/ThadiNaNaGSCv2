@@ -60,7 +60,7 @@ final class YoloPost {
                 if (k.label.equals(d.label) && iou(k, d) > 0.5f) { ok = false; break; }
             }
             if (ok) keep.add(d);
-            if (keep.size() >= 12) break;
+            if (keep.size() >= 24) break;
         }
         return keep;
     }
