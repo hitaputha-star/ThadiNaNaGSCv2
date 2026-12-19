@@ -32,6 +32,27 @@ jobs:
       - name: Create Android project
         run: npx cap add android
 
+      - name: Get NCNN (Vulkan) prebuilt library - optional
+        continue-on-error: true
+        run: |
+          # newest first: the model is exported with a recent PNNX (needs a recent NCNN runtime; old ones lack new layers)
+          OK=0
+          for TAG in 20260526 20261020 20260113 20250916; do
+            for NAME in "ncnn-$TAG-android-vulkan.zip" "ncnn-android-vulkan.zip"; do
+              rm -f ncnn.zip
+              if curl -fL --retry 3 --retry-delay 5 -o ncnn.zip "https://github.com/Tencent/ncnn/releases/download/$TAG/$NAME" && unzip -tq ncnn.zip >/dev/null 2>&1; then
+                OK=1; echo "NCNN downloaded: $TAG / $NAME"; break 2
+              fi
+            done
+          done
+          [ "$OK" = 1 ] || { echo "NCNN package not available - building without it"; exit 1; }
+          rm -rf ncnn_pkg && unzip -q ncnn.zip -d ncnn_pkg
+          ROOT=$(find "$PWD/ncnn_pkg" -maxdepth 2 -type d -name arm64-v8a | head -1 | xargs dirname)
+          echo "NCNN_ROOT=$ROOT" >> "$GITHUB_ENV"
+          NDK_VER=$(ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null | sort -V | tail -1)
+          [ -n "$NDK_VER" ] && echo "NDK_VER=$NDK_VER" >> "$GITHUB_ENV"
+          echo "NCNN_ROOT=$ROOT NDK_VER=$NDK_VER"
+
       - name: Patch Android (HTTP, landscape, fullscreen, keep screen on)
         run: npm run patch
 
@@ -42,6 +63,8 @@ jobs:
         run: npx cap sync android
 
       - name: Build debug APK
+        id: build
+        continue-on-error: true
         working-directory: android
         run: |
           chmod +x gradlew
@@ -51,6 +74,30 @@ jobs:
             sleep 40
           done
           exit 1
+
+      # If the build with the NCNN native code failed, build once more WITHOUT it (the app still works, only the
+      # "YOLO11n NCNN (GPU)" model is missing).
+      - name: Fallback build without NCNN
+        if: steps.build.outcome == 'failure' && env.NCNN_ROOT != ''
+        env:
+          NCNN_ROOT: ''
+        run: |
+          rm -rf android
+          npx cap add android
+          npm run patch
+          npm run icons
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          for i in 1 2 3 4 5; do
+            ./gradlew assembleDebug --no-daemon && exit 0
+            echo "Gradle attempt $i failed, retrying in 40s..."
+            sleep 40
+          done
+          exit 1
+
+      - name: Check APK exists
+        run: test -f android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
