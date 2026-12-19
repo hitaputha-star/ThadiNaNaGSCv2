@@ -221,6 +221,7 @@ nav{height:48px;background:linear-gradient(180deg,#0b192c,#060e1a);border-top:1p
 #vidSet .note{font-size:10.5px;color:#9fb4c8;margin-top:6px}
 .ftabs{display:flex;gap:8px;justify-content:center;margin:2px 0 6px}
 #followSet[data-t="1"] [data-tab]:not([data-tab="1"]),#followSet[data-t="2"] [data-tab]:not([data-tab="2"]),#followSet[data-t="3"] [data-tab]:not([data-tab="3"]),#followSet[data-t="4"] [data-tab]:not([data-tab="4"]){display:none}
+
 #vidStat{display:none;position:absolute;left:8px;top:8px;z-index:40;background:rgba(6,18,32,.75);border:1px solid #2c5887;border-radius:6px;padding:4px 8px;font-size:11px;font-weight:700;color:#cfe3f7}
 #mapPage.vfull #vidStat{display:block}
 
@@ -267,6 +268,19 @@ nav{height:48px;background:linear-gradient(180deg,#0b192c,#060e1a);border-top:1p
 @keyframes critTxt{0%,100%{opacity:.55}50%{opacity:1}}
 #fsBtn{position:fixed;right:10px;bottom:76px;width:34px;height:34px;border-radius:8px;border:1px solid rgba(139,230,255,.45);background:rgba(7,17,30,.55);color:#8be6ff;font-size:18px;line-height:30px;text-align:center;padding:0;cursor:pointer;z-index:50;opacity:.75}
 #fsBtn:active{opacity:1;background:rgba(18,130,214,.5)}
+/* ---- fit other phones (e.g. Huawei P20 Pro: bigger UI scale) ---- */
+.map-hud{max-width:calc(100% - 52px - 410px);overflow:hidden;white-space:nowrap}
+@media (max-width:1450px){.map-hud{gap:9px;font-size:11px;padding:5px 8px}}
+@media (max-width:1000px){#mTime{display:none}}
+@media (max-width:850px){#mHome{display:none}}
+#vidSet,#followSet,#qsOv{max-height:calc(100vh - 64px)}
+#sideSvg{max-height:calc(100vh - 250px);width:100%}
+#tele.page.active{overflow-y:auto}
+#tele::-webkit-scrollbar{width:5px}#tele::-webkit-scrollbar-thumb{background:#284d78;border-radius:4px}
+.t-top4{height:auto;min-height:106px}
+.t-ch-box{flex:0 0 auto;min-height:max-content}
+.t-ch-grid{align-content:start}
+.t-bot3{height:auto;min-height:64px}
 </style>
 </head>
 <body>
@@ -2098,7 +2112,7 @@ function drawRadar(){
   ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2);
   ctx.fillStyle = '#29c5ff'; ctx.fill();
   ctx.fillStyle = '#fff'; ctx.font = 'bold 11px Arial';
-  ctx.fillText('HOME', cx + 9, cy + 4);
+  ctx.textAlign = 'center'; ctx.fillText('HOME', cx, cy - 11); ctx.textAlign = 'left';
 
   let dRatio = Math.min(1, curDist / RMAX);
   let rad = (curHdg - 90) * Math.PI / 180;
